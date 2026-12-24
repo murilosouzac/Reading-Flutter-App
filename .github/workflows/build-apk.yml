@@ -33,7 +33,7 @@ jobs:
           cp -r leitor_temp/android .
           rm -rf leitor_temp
           sed -i 's/android:label="leitor_livros"/android:label="Leitor de Livros"/' android/app/src/main/AndroidManifest.xml || true
-          perl -i -pe 's/gradle-[0-9.]+-(all|bin)\.zip/gradle-9.1.0-all.zip/' android/gradle/wrapper/gradle-wrapper.properties
+          perl -i -pe 's/gradle-[0-9.]+-(all|bin)\.zip/gradle-9.5.0-all.zip/' android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Install dependencies
         run: flutter pub get
