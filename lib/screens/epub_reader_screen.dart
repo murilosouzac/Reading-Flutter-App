@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:epub_view/epub_view.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_epub_viewer/flutter_epub_viewer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/book.dart';
@@ -30,17 +30,26 @@ enum ReaderTheme {
         ReaderTheme.escuro => const Color(0xFFE8E2D5),
         ReaderTheme.sepia => const Color(0xFF433422),
       };
+
+  /// Tema correspondente no flutter_epub_viewer.
+  EpubTheme get epubTheme => switch (this) {
+        ReaderTheme.claro => EpubTheme.light(),
+        ReaderTheme.escuro => EpubTheme.dark(),
+        ReaderTheme.sepia => EpubTheme.custom(
+            backgroundDecoration: BoxDecoration(color: background),
+            foregroundColor: foreground,
+          ),
+      };
 }
 
-/// Leitor de EPUB usando o epub_view.
+/// Leitor de EPUB usando o flutter_epub_viewer (epub.js em WebView).
 ///
-/// - Reabre na posição salva ([Book.epubCfi]) passando `epubCfi` ao
-///   [EpubController].
-/// - Salva a posição atual com `generateEpubCfi()` ao trocar de capítulo,
-///   periodicamente e ao sair da tela.
-/// - Fonte e tema são aplicados via
-///   `EpubViewBuilders<DefaultBuilderOptions>` (`textStyle`) e nas cores
-///   ao redor do leitor.
+/// - Reabre na posição salva ([Book.epubCfi]) via `initialCfi`.
+/// - Salva a posição atual (`startCfi` do `onRelocated`) com debounce,
+///   para não gravar a cada virada de página.
+/// - Fonte e tema começam pelos valores salvos (`displaySettings`) e
+///   podem ser trocados durante a leitura pelo controller.
+/// - Sumário no drawer, a partir do `onChaptersLoaded`.
 class EpubReaderScreen extends StatefulWidget {
   const EpubReaderScreen({
     super.key,
@@ -62,16 +71,20 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
   static const String _themeKey = 'epub_reader_theme';
 
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final EpubController _controller = EpubController();
 
   late Book _book;
-  late final EpubController _controller;
-  Timer? _saveTimer;
+  Timer? _saveDebounce;
+  String? _pendingCfi;
+  String? _lastSavedCfi;
 
   double _fontSize = 18;
   ReaderTheme _theme = ReaderTheme.claro;
-  String? _lastSavedCfi;
-  Object? _loadError;
+  bool _settingsLoaded = false;
+  bool _epubLoaded = false;
   bool _fileExists = true;
+  List<EpubChapter> _chapters = const [];
+  String? _loadError;
 
   @override
   void initState() {
@@ -79,41 +92,32 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     _book = widget.book;
     _lastSavedCfi = _book.epubCfi;
     _fileExists = File(_book.filePath).existsSync();
-
-    // EpubDocument.openData recebe Uint8List; lemos os bytes do arquivo
-    // local de forma síncrona. (A documentação do epub_view também cita
-    // openFile, mas openData é a assinatura confirmada pelo analyze.)
-    _controller = EpubController(
-      document: EpubDocument.openData(File(_book.filePath).readAsBytesSync()),
-      epubCfi: _book.epubCfi,
-    );
-
     unawaited(_loadSettings());
-    _saveTimer = Timer.periodic(
-      const Duration(seconds: 4),
-      (_) => _savePosition(),
-    );
   }
 
   @override
   void dispose() {
-    _saveTimer?.cancel();
-    _savePosition();
-    _controller.dispose();
+    _saveDebounce?.cancel();
+    _flushSave();
     super.dispose();
   }
 
   Future<void> _loadSettings() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() {
-      _fontSize = prefs.getDouble(_fontSizeKey) ?? 18;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _fontSize = (prefs.getDouble(_fontSizeKey) ?? 18).clamp(14, 28);
       final themeName = prefs.getString(_themeKey);
       _theme = ReaderTheme.values.firstWhere(
         (theme) => theme.name == themeName,
         orElse: () => ReaderTheme.claro,
       );
-    });
+    } catch (_) {
+      // Sem preferências salvas, usa os padrões (fonte 18, tema claro).
+    }
+    if (!mounted) return;
+    // O viewer só monta depois disso, para o displaySettings inicial já
+    // sair com a fonte e o tema salvos.
+    setState(() => _settingsLoaded = true);
   }
 
   Future<void> _saveSettings() async {
@@ -122,42 +126,45 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     await prefs.setString(_themeKey, _theme.name);
   }
 
-  String? _currentCfi() {
-    try {
-      final String? cfi = _controller.generateEpubCfi();
-      if (cfi == null || cfi.isEmpty) return null;
-      return cfi;
-    } catch (_) {
-      // Documento ainda carregando ou posição indisponível.
-      return null;
-    }
+  void _onRelocated(EpubLocation location) {
+    final cfi = location.startCfi;
+    if (cfi.isEmpty || cfi == _lastSavedCfi || cfi == _pendingCfi) return;
+    _pendingCfi = cfi;
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(seconds: 1), _flushSave);
   }
 
-  void _savePosition() {
-    final cfi = _currentCfi();
+  void _flushSave() {
+    final cfi = _pendingCfi;
     if (cfi == null || cfi == _lastSavedCfi) return;
+    _pendingCfi = null;
     _lastSavedCfi = cfi;
     _book = _book.copyWith(epubCfi: cfi, lastOpenedAt: DateTime.now());
     unawaited(widget.onBookUpdated(_book));
   }
 
+  /// Aplica fonte/tema atuais no viewer já carregado.
+  ///
+  /// Não deve ser chamado antes do `onEpubLoaded`: os métodos do
+  /// controller exigem o livro aberto.
+  Future<void> _applyAppearanceToViewer() async {
+    try {
+      await _controller.setFontSize(fontSize: _fontSize);
+      await _controller.updateTheme(theme: _theme.epubTheme);
+    } catch (_) {
+      // Se o viewer ainda não estiver pronto, os valores já foram
+      // salvos e valem na próxima abertura.
+    }
+  }
+
   void _applyAppearance({double? fontSize, ReaderTheme? theme}) {
-    // Guarda a posição antes de reconstruir o EpubView com a nova
-    // aparência e tenta voltar para ela em seguida.
-    final cfi = _currentCfi();
     setState(() {
       if (fontSize != null) _fontSize = fontSize.clamp(14, 28);
       if (theme != null) _theme = theme;
     });
     unawaited(_saveSettings());
-    if (cfi != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        try {
-          _controller.gotoEpubCfi(cfi);
-        } catch (_) {
-          // Se a navegação falhar, o leitor mantém a posição atual.
-        }
-      });
+    if (_epubLoaded) {
+      unawaited(_applyAppearanceToViewer());
     }
   }
 
@@ -231,6 +238,75 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     );
   }
 
+  /// Achata a árvore de capítulos mantendo o nível de indentação.
+  List<(EpubChapter, int)> _flattenChapters(
+    List<EpubChapter> chapters, [
+    int depth = 0,
+  ]) {
+    final flat = <(EpubChapter, int)>[];
+    for (final chapter in chapters) {
+      flat.add((chapter, depth));
+      flat.addAll(_flattenChapters(chapter.subitems, depth + 1));
+    }
+    return flat;
+  }
+
+  Widget _buildDrawer() {
+    final flat = _flattenChapters(_chapters);
+    return Drawer(
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 20, 20, 12),
+              child: Text(
+                'Sumário',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: flat.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Text(
+                        'O sumário ainda não foi carregado ou este '
+                        'livro não tem sumário.',
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: flat.length,
+                      itemBuilder: (context, index) {
+                        final (chapter, depth) = flat[index];
+                        return ListTile(
+                          contentPadding: EdgeInsets.only(
+                            left: 20 + depth * 16.0,
+                            right: 16,
+                          ),
+                          title: Text(
+                            chapter.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () {
+                            _scaffoldKey.currentState?.closeDrawer();
+                            try {
+                              _controller.display(cfi: chapter.href);
+                            } catch (_) {
+                              // Livro ainda carregando; ignora o toque.
+                            }
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final background = _theme.background;
@@ -261,11 +337,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
           ),
         ],
       ),
-      drawer: Drawer(
-        child: SafeArea(
-          child: EpubViewTableOfContents(controller: _controller),
-        ),
-      ),
+      drawer: _buildDrawer(),
       body: _buildBody(background, foreground),
     );
   }
@@ -288,44 +360,44 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
         title: 'Não foi possível abrir este EPUB',
         message:
             'O arquivo pode estar corrompido ou protegido por DRM, '
-            'que este leitor não suporta.',
+            'que este leitor não suporta.\n\n$_loadError',
         foreground: foreground,
       );
     }
 
+    if (!_settingsLoaded) {
+      return Center(
+        child: CircularProgressIndicator(color: foreground),
+      );
+    }
+
+    final savedCfi = _book.epubCfi;
     return Container(
       color: background,
-      child: EpubView(
-        controller: _controller,
-        builders: EpubViewBuilders<DefaultBuilderOptions>(
-          options: DefaultBuilderOptions(
-            chapterPadding: const EdgeInsets.symmetric(
-              horizontal: 20,
-              vertical: 16,
-            ),
-            paragraphPadding: const EdgeInsets.symmetric(horizontal: 4),
-            textStyle: TextStyle(
-              fontSize: _fontSize,
-              height: 1.55,
-              color: foreground,
-            ),
-          ),
+      child: EpubViewer(
+        epubController: _controller,
+        epubSource: EpubSource.fromFile(File(_book.filePath)),
+        initialCfi: (savedCfi == null || savedCfi.isEmpty) ? null : savedCfi,
+        displaySettings: EpubDisplaySettings(
+          flow: EpubFlow.paginated,
+          snap: true,
+          fontSize: _fontSize.round(),
+          theme: _theme.epubTheme,
         ),
-        onChapterChanged: (_) => _savePosition(),
-        onDocumentLoaded: (_) {
-          if (_loadError != null && mounted) {
-            setState(() => _loadError = null);
-          }
+        onEpubLoaded: () {
+          _epubLoaded = true;
+          // Garante fonte/tema atuais caso tenham sido trocados
+          // enquanto o livro ainda carregava.
+          unawaited(_applyAppearanceToViewer());
         },
-        onDocumentError: (error) {
-          if (mounted) {
-            setState(
-              () => _loadError = error ?? Exception('Erro ao abrir o EPUB'),
-            );
-          }
+        onChaptersLoaded: (chapters) {
+          if (!mounted) return;
+          setState(() => _chapters = chapters);
         },
-        onExternalLinkPressed: (_) {
-          // Links externos não são abertos neste MVP.
+        onRelocated: _onRelocated,
+        onLoadError: (error) {
+          if (!mounted) return;
+          setState(() => _loadError = error.message);
         },
       ),
     );
@@ -368,6 +440,8 @@ class _EpubMessage extends StatelessWidget {
               message,
               style: TextStyle(color: foreground),
               textAlign: TextAlign.center,
+              maxLines: 8,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),

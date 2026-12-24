@@ -16,7 +16,8 @@ e temas para ler confortável em qualquer luz.
   duplicados e ignorados.
 - **Leitor de PDF** (pacote `pdfrx`): reabre na última página lida e mostra
   "Página X de Y" com barra de progresso.
-- **Leitor de EPUB** (pacote `epub_view`): reabre na posição salva (CFI),
+- **Leitor de EPUB** (pacote `flutter_epub_viewer`, epub.js em WebView):
+  reabre na posição salva (CFI),
   tem sumário, ajuste de tamanho da fonte e temas claro, escuro e sépia.
 - **Excluir livro** apaga o registro e a cópia local (com confirmação). O
   arquivo original no celular não é afetado.
@@ -35,7 +36,7 @@ lib/
   screens/
     library_screen.dart            # biblioteca, busca, importar, excluir
     pdf_reader_screen.dart         # leitor PDF (pdfrx)
-    epub_reader_screen.dart        # leitor EPUB (epub_view)
+    epub_reader_screen.dart        # leitor EPUB (flutter_epub_viewer)
 test/
   book_test.dart                   # testes do modelo (sem plugins nativos)
 ```
@@ -128,8 +129,8 @@ flutter test
 | `path_provider` | Diretório de documentos do app |
 | `shared_preferences` | Biblioteca, progresso e preferências |
 | `path` | Manipulação de caminhos de arquivo |
-| `epub_view` (^3.3.0) | Renderização do EPUB, posição via CFI |
-| `pdfrx` (^2.4.5) | Renderização do PDF (PDFium) |
+| `flutter_epub_viewer` (^2.2.0) | Renderização do EPUB (epub.js/WebView), posição via CFI |
+| `pdfrx` (^2.4.6) | Renderização do PDF (PDFium) |
 
 ## Roadmap
 
@@ -146,16 +147,19 @@ flutter test
   PDFs com senha não abrem — o app mostra uma mensagem de erro.
 - O **título** vem do nome do arquivo, não dos metadados internos do
   livro; não há capa real, só um bloco colorido com o formato.
-- O EPUB é carregado **em memória** (`EpubDocument.openData`), o que é
-  tranquilo para livros comuns, mas EPUBs gigantes (centenas de MB) podem
-  demorar ou falhar.
-- A posição do EPUB é salva por **CFI** ao trocar de capítulo, a cada
-  poucos segundos e ao sair da tela. A restauração depende do suporte do
-  `epub_view` ao arquivo; em alguns EPUBs malformados ela pode voltar ao
-  início do capítulo.
-- Ao mudar **fonte/tema** do EPUB, o leitor tenta voltar à posição atual,
-  mas pode haver um pequeno salto de parágrafo.
-- Links externos dentro do EPUB não são abertos nesta versão.
+- O EPUB é renderizado pelo **epub.js dentro de uma WebView**
+  (`flutter_epub_viewer`). O arquivo local é servido ao viewer por um
+  servidor local (no Android, as requisições da WebView são respondidas
+  pelo próprio app, sem abrir porta nem precisar de configuração de
+  tráfego em texto claro), então o livro não é carregado inteiro em
+  memória. Scripts embutidos no livro não são executados.
+- A posição do EPUB é salva por **CFI** a cada virada de página (com um
+  pequeno debounce) e ao sair da tela. Em EPUBs malformados, a
+  restauração pode voltar ao início do capítulo.
+- Ao mudar **fonte/tema** do EPUB durante a leitura, a página é
+  reorganizada e pode haver um pequeno salto de parágrafo.
+- O percentual de progresso do EPUB ainda não é exibido na biblioteca
+  (só "Continuar leitura"); o leitor já recebe esse valor do viewer.
 - Sem sincronização entre aparelhos, sem marcadores/anotações e sem busca
   dentro do livro — são bons próximos passos.
 - Este código foi entregue como código-fonte e revisado estaticamente;

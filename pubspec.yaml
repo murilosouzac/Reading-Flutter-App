@@ -23,12 +23,14 @@ dependencies:
   shared_preferences: ^2.2.2
   path: ^1.9.0
 
-  # Leitor de EPUB (widget Flutter puro).
-  epub_view: ^3.3.0
+  # Leitor de EPUB (epub.js dentro de uma WebView).
+  # Substitui o antigo epub_view, que exigia image ^3.x e conflitava
+  # com o pdfrx atual (image ^4.x), além de não compilar mais.
+  flutter_epub_viewer: ^2.2.0
   # Leitor de PDF baseado em PDFium.
-  # ^2.4.5 (e não ^2.4.6): a partir do 2.4.6 o pdfrx_engine exige
-  # image ^4.x, incompatível com o image ^3.0.8 do epubx (epub_view).
-  pdfrx: ^2.4.5
+  # ^2.4.6: o solver escolhe o 2.x mais novo compatível com o Flutter
+  # usado. Não usar pdfrx 3.x, que exige Flutter >= 3.50.
+  pdfrx: ^2.4.6
 
 dev_dependencies:
   flutter_test:
