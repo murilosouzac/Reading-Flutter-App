@@ -1,5 +1,13 @@
 include: package:flutter_lints/flutter.yaml
 
+analyzer:
+  errors:
+    # O Flutter mais novo (pós 3.47) depreciou package:flutter/material.dart
+    # em favor de package:material_ui. Mantemos o import clássico por
+    # compatibilidade com versões anteriores do Flutter, então ignoramos
+    # apenas esse aviso de depreciação.
+    deprecated_member_use: ignore
+
 linter:
   rules:
     prefer_const_constructors: true
