@@ -1,0 +1,37 @@
+name: leitor_livros
+description: "Leitor de livros PDF e EPUB importados do celular."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # Seleção de arquivos PDF/EPUB do aparelho.
+  # A partir da v12, FilePicker.pickFiles() retorna List<PlatformFile>.
+  file_picker: ^13.0.0
+  # Diretório de documentos do app (cópia local dos livros).
+  path_provider: ^2.1.4
+  # Persistência da biblioteca e do progresso de leitura.
+  shared_preferences: ^2.2.2
+  path: ^1.9.0
+
+  # Leitor de EPUB (widget Flutter puro).
+  epub_view: ^3.3.0
+  # Leitor de PDF baseado em PDFium.
+  pdfrx: ^2.4.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
