@@ -26,7 +26,9 @@ dependencies:
   # Leitor de EPUB (widget Flutter puro).
   epub_view: ^3.3.0
   # Leitor de PDF baseado em PDFium.
-  pdfrx: ^2.4.6
+  # ^2.4.5 (e não ^2.4.6): a partir do 2.4.6 o pdfrx_engine exige
+  # image ^4.x, incompatível com o image ^3.0.8 do epubx (epub_view).
+  pdfrx: ^2.4.5
 
 dev_dependencies:
   flutter_test:

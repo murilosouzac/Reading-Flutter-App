@@ -129,7 +129,7 @@ flutter test
 | `shared_preferences` | Biblioteca, progresso e preferências |
 | `path` | Manipulação de caminhos de arquivo |
 | `epub_view` (^3.3.0) | Renderização do EPUB, posição via CFI |
-| `pdfrx` (^2.4.6) | Renderização do PDF (PDFium) |
+| `pdfrx` (^2.4.5) | Renderização do PDF (PDFium) |
 
 ## Roadmap
 
