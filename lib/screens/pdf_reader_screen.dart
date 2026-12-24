@@ -335,7 +335,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   bool _onTap(
     BuildContext _,
-    PdfViewerController _,
+    PdfViewerController __,
     PdfViewerGeneralTapHandlerDetails details,
   ) {
     if (details.type != PdfViewerGeneralTapType.tap) return false;
