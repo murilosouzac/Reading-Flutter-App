@@ -186,7 +186,11 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
 
   void _turn({required bool forward}) {
     if (!_epubLoaded) return;
-    forward ? _controller.next() : _controller.prev();
+    if (forward) {
+      _controller.next();
+    } else {
+      _controller.prev();
+    }
   }
 
   void _flushSave() {
@@ -274,7 +278,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
                                   setSheetState(() {});
                                 },
                         ),
-                        Text('${_fontSize.round()}'),
+                        Text(_fontSize.round().toString()),
                         IconButton(
                           tooltip: 'Aumentar fonte',
                           icon: const Icon(Icons.text_increase),
@@ -486,7 +490,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     }
 
     final savedCfi = _book.epubCfi;
-    return Container(
+    return ColoredBox(
       color: background,
       child: EpubViewer(
         epubController: _controller,

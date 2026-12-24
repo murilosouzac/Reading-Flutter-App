@@ -151,7 +151,9 @@ class LibraryService {
           if (destination != null && await destination.exists()) {
             await destination.delete();
           }
-        } catch (_) {}
+        } catch (_) {
+          // Limpeza opcional; o erro de importação já é reportado abaixo.
+        }
         errors.add('${file.name}: não foi possível importar.');
       }
     }

@@ -168,9 +168,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     await _service.deleteBookFile(book);
     final books = _books.where((item) => item.id != book.id).toList();
-    setState(() => _books = books);
     await _service.saveBooks(books);
     if (!mounted) return;
+    setState(() => _books = books);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('"${book.title}" excluído da biblioteca.')),
     );

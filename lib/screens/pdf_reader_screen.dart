@@ -35,6 +35,10 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   int? _totalPages;
   Timer? _saveTimer;
   bool _fileExists = true;
+  bool _loadFailed = false;
+
+  /// Margem ao redor das páginas (mesma passada ao PdfViewerParams).
+  static const double _margin = 12;
 
   /// Zoom relativo à largura da página (1.0 = ajustado à largura).
   static const String _zoomKey = 'pdf_zoom_factor';
@@ -77,8 +81,7 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   double get _fitWidthZoom {
     final page = _controller.layout.pageLayouts[_currentPage - 1];
-    return (_controller.viewSize.width - _controller.layout.margin * 2) /
-        page.width;
+    return (_controller.viewSize.width - _margin * 2) / page.width;
   }
 
   void _onZoomChanged() {
@@ -95,18 +98,22 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   void _setZoom(double factor) {
     if (!_controller.isReady) return;
-    _controller.setZoom(
-      _controller.centerPosition,
-      _fitWidthZoom * factor.clamp(0.5, 4.0),
+    unawaited(
+      _controller.setZoom(
+        _controller.centerPosition,
+        _fitWidthZoom * factor.clamp(0.5, 4.0),
+      ),
     );
   }
 
   void _fit({required bool width}) {
     if (!_controller.isReady) return;
-    _controller.goTo(
-      width
-          ? _controller.calcMatrixFitWidthForPage(pageNumber: _currentPage)
-          : _controller.calcMatrixForFit(pageNumber: _currentPage),
+    unawaited(
+      _controller.goTo(
+        width
+            ? _controller.calcMatrixFitWidthForPage(pageNumber: _currentPage)
+            : _controller.calcMatrixForFit(pageNumber: _currentPage),
+      ),
     );
   }
 
@@ -285,28 +292,34 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
           child: Column(
             children: [
               Expanded(
-                child: PdfViewer.file(
-                  _book.filePath,
-                  controller: _controller,
-                  initialPageNumber: _book.lastPage ?? 1,
-                  params: PdfViewerParams(
-                    margin: 12,
-                    backgroundColor: colors.surfaceContainerHighest,
-                    onPageChanged: _onPageChanged,
-                    onViewerReady: _onViewerReady,
-                    errorBannerBuilder: (_, __, ___, ____) => const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text(
-                          'Não foi possível abrir este PDF. Ele pode estar '
-                          'corrompido ou protegido por senha.',
-                          textAlign: TextAlign.center,
+                child: _loadFailed
+                    ? const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Text(
+                            'Não foi possível abrir este PDF. Ele pode estar '
+                            'corrompido ou protegido por senha.',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      )
+                    : PdfViewer.file(
+                        _book.filePath,
+                        controller: _controller,
+                        initialPageNumber: _book.lastPage ?? 1,
+                        params: PdfViewerParams(
+                          margin: _margin,
+                          backgroundColor: colors.surfaceContainerHighest,
+                          onPageChanged: _onPageChanged,
+                          onViewerReady: _onViewerReady,
+                          onDocumentLoadFinished: (_, succeeded) {
+                            if (!succeeded && mounted) {
+                              setState(() => _loadFailed = true);
+                            }
+                          },
+                          onGeneralTap: _onTap,
                         ),
                       ),
-                    ),
-                    onGeneralTap: _onTap,
-                  ),
-                ),
               ),
               if (total != null && total > 0)
                 LinearProgressIndicator(
@@ -321,8 +334,8 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   }
 
   bool _onTap(
-    BuildContext context,
-    PdfViewerController controller,
+    BuildContext _,
+    PdfViewerController _,
     PdfViewerGeneralTapHandlerDetails details,
   ) {
     if (details.type != PdfViewerGeneralTapType.tap) return false;
