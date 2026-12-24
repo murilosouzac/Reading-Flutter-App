@@ -48,6 +48,22 @@ void main() {
       expect(book.progressLabel, 'Página 50 de 200 · 25%');
     });
 
+    test('mostra o progresso do EPUB e ordena por título', () {
+      Book make(String title) => Book(
+        id: title,
+        title: title,
+        fileName: '$title.epub',
+        filePath: '/$title.epub',
+        format: BookFormat.epub,
+        importedAt: DateTime(2026),
+        fileSizeBytes: 1,
+      );
+      final read = make('b').copyWith(epubCfi: 'x', epubProgress: 0.4);
+      expect(Book.fromJson(read.toJson()).progressLabel, '40% lido');
+      final sorted = Book.sorted([read, make('a')], BookSort.titulo);
+      expect(sorted.first.title, 'a');
+    });
+
     test('deriva o título do nome do arquivo', () {
       expect(
         Book.titleFromFileName('dom_casmurro-machado.pdf'),

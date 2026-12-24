@@ -26,7 +26,7 @@ dependencies:
   # Leitor de EPUB (epub.js dentro de uma WebView).
   # Substitui o antigo epub_view, que exigia image ^3.x e conflitava
   # com o pdfrx atual (image ^4.x), além de não compilar mais.
-  flutter_epub_viewer: ^2.2.0
+  flutter_epub_viewer: ^2.2.1
   # Leitor de PDF baseado em PDFium.
   # ^2.4.6: o solver escolhe o 2.x mais novo compatível com o Flutter
   # usado. Não usar pdfrx 3.x, que exige Flutter >= 3.50.

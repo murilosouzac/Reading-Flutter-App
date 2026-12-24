@@ -54,6 +54,8 @@ class LibraryService {
       _sortBooks(books);
       return books;
     } on FormatException {
+      // Guarda o conteúdo ilegível antes que um novo salvamento o apague.
+      await prefs.setString('${_booksKey}_backup', raw);
       return <Book>[];
     }
   }
@@ -96,6 +98,7 @@ class LibraryService {
 
     for (var i = 0; i < picked.length; i++) {
       final file = picked[i];
+      File? destination;
       try {
         final extension = p.extension(file.name).toLowerCase();
         final format = BookFormat.fromExtension(extension);
@@ -115,10 +118,9 @@ class LibraryService {
           continue;
         }
 
-        final id =
-            '${DateTime.now().microsecondsSinceEpoch}_$i';
+        final id = '${DateTime.now().microsecondsSinceEpoch}_$i';
         final safeName = _sanitizeFileName(file.name);
-        final destination = File(p.join(booksDir.path, '${id}_$safeName'));
+        destination = File(p.join(booksDir.path, '${id}_$safeName'));
 
         final sourcePath = file.path;
         if (sourcePath != null && await File(sourcePath).exists()) {
@@ -144,6 +146,12 @@ class LibraryService {
         );
         added++;
       } catch (_) {
+        // Não deixa uma cópia pela metade ocupando espaço.
+        try {
+          if (destination != null && await destination.exists()) {
+            await destination.delete();
+          }
+        } catch (_) {}
         errors.add('${file.name}: não foi possível importar.');
       }
     }
@@ -168,6 +176,8 @@ class LibraryService {
     if (await file.exists()) {
       await file.delete();
     }
+    final locations = File('${book.filePath}.locations');
+    if (await locations.exists()) await locations.delete();
   }
 
   void _sortBooks(List<Book> books) {

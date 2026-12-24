@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/book.dart';
+import '../widgets/reader_chrome.dart';
 
 /// Leitor de PDF usando o pdfrx.
 ///
@@ -34,6 +36,104 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   Timer? _saveTimer;
   bool _fileExists = true;
 
+  /// Zoom relativo à largura da página (1.0 = ajustado à largura).
+  static const String _zoomKey = 'pdf_zoom_factor';
+  final PdfViewerController _controller = PdfViewerController();
+  final ValueNotifier<bool> _bars = ValueNotifier<bool>(true);
+  final ValueNotifier<double> _zoom = ValueNotifier<double>(1);
+  Timer? _zoomTimer;
+  late final AppLifecycleListener _lifecycle;
+
+  Future<void> _askPage() async {
+    final total = _totalPages;
+    if (total == null || !_controller.isReady) return;
+    var typed = '';
+    final page = await showDialog<int>(
+      context: context,
+      builder: (dialog) {
+        void confirm() => Navigator.of(dialog).pop(int.tryParse(typed.trim()));
+        return AlertDialog(
+          title: const Text('Ir para a página'),
+          content: TextField(
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(hintText: '1 a $total'),
+            onChanged: (value) => typed = value,
+            onSubmitted: (_) => confirm(),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialog).pop(),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(onPressed: confirm, child: const Text('Ir')),
+          ],
+        );
+      },
+    );
+    if (page == null || !mounted || !_controller.isReady) return;
+    await _controller.goToPage(pageNumber: page.clamp(1, total));
+  }
+
+  double get _fitWidthZoom {
+    final page = _controller.layout.pageLayouts[_currentPage - 1];
+    return (_controller.viewSize.width - _controller.layout.margin * 2) /
+        page.width;
+  }
+
+  void _onZoomChanged() {
+    if (!_controller.isReady) return;
+    final factor = _controller.currentZoom / _fitWidthZoom;
+    if ((factor - _zoom.value).abs() < 0.01) return;
+    _zoom.value = factor;
+    _zoomTimer?.cancel();
+    _zoomTimer = Timer(const Duration(milliseconds: 600), () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_zoomKey, factor);
+    });
+  }
+
+  void _setZoom(double factor) {
+    if (!_controller.isReady) return;
+    _controller.setZoom(
+      _controller.centerPosition,
+      _fitWidthZoom * factor.clamp(0.5, 4.0),
+    );
+  }
+
+  void _fit({required bool width}) {
+    if (!_controller.isReady) return;
+    _controller.goTo(
+      width
+          ? _controller.calcMatrixFitWidthForPage(pageNumber: _currentPage)
+          : _controller.calcMatrixForFit(pageNumber: _currentPage),
+    );
+  }
+
+  Future<void> _restoreZoom() async {
+    final prefs = await SharedPreferences.getInstance();
+    final factor = prefs.getDouble(_zoomKey);
+    if (!mounted || !_controller.isReady) return;
+    if (factor != null) {
+      final zoom = _fitWidthZoom * factor.clamp(0.5, 4.0);
+      final page = _controller.layout.pageLayouts[_currentPage - 1];
+      // Ancora no topo da página salva, para não trocar de página.
+      await _controller.goTo(
+        _controller.calcMatrixFor(
+          Offset(
+            page.center.dx,
+            page.top + _controller.viewSize.height / (2 * zoom),
+          ),
+          zoom: zoom,
+        ),
+        duration: Duration.zero,
+      );
+    }
+    if (!mounted) return;
+    _controller.addListener(_onZoomChanged);
+    _onZoomChanged();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -41,12 +141,18 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
     _currentPage = _book.lastPage ?? 1;
     _totalPages = _book.totalPages;
     _fileExists = File(_book.filePath).existsSync();
+    _lifecycle = AppLifecycleListener(onPause: _persistProgress);
   }
 
   @override
   void dispose() {
     _saveTimer?.cancel();
-    _persistProgress();
+    scheduleMicrotask(_persistProgress);
+    _zoomTimer?.cancel();
+    _controller.removeListener(_onZoomChanged);
+    _lifecycle.dispose();
+    _bars.dispose();
+    _zoom.dispose();
     super.dispose();
   }
 
@@ -78,70 +184,150 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
   void _onViewerReady(PdfDocument document, PdfViewerController controller) {
     final total = document.pages.length;
+    // Página salva além do fim do arquivo não pode estourar o índice.
+    if (total > 0 && _currentPage > total) _currentPage = total;
     if (total > 0 && total != _totalPages) {
       setState(() => _totalPages = total);
       _scheduleSave();
     }
+    unawaited(_restoreZoom());
   }
+
+  Widget _button(String tooltip, IconData icon, VoidCallback onPressed) =>
+      IconButton(tooltip: tooltip, icon: Icon(icon), onPressed: onPressed);
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final colors = Theme.of(context).colorScheme;
+    final title = Text(
+      _book.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    if (!_fileExists) {
+      return Scaffold(
+        appBar: AppBar(title: title),
+        body: _MissingFileMessage(title: _book.title),
+      );
+    }
     final total = _totalPages;
-    final progress =
-        (total != null && total > 0) ? (_currentPage / total).clamp(0.0, 1.0) : null;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          _book.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-      body: !_fileExists
-          ? _MissingFileMessage(title: _book.title)
-          : Column(
-              children: [
-                Expanded(
-                  child: PdfViewer.file(
-                    _book.filePath,
-                    initialPageNumber: _book.lastPage ?? 1,
-                    params: PdfViewerParams(
-                      margin: 12,
-                      backgroundColor: colorScheme.surfaceContainerHighest,
-                      onPageChanged: _onPageChanged,
-                      onViewerReady: _onViewerReady,
+    final bottom = Material(
+      color: colors.surface,
+      elevation: 3,
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ValueListenableBuilder<double>(
+              valueListenable: _zoom,
+              builder: (_, zoom, __) => Row(
+                children: [
+                  _button(
+                    'Diminuir zoom',
+                    Icons.zoom_out,
+                    () => _setZoom(zoom - 0.25),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      min: 0.5,
+                      max: 4,
+                      value: zoom.clamp(0.5, 4.0),
+                      label: '${(zoom * 100).round()}%',
+                      divisions: 14,
+                      onChanged: _setZoom,
                     ),
+                  ),
+                  _button(
+                    'Aumentar zoom',
+                    Icons.zoom_in,
+                    () => _setZoom(zoom + 0.25),
+                  ),
+                ],
+              ),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _button(
+                  'Ajustar à largura',
+                  Icons.fit_screen_outlined,
+                  () => _fit(width: true),
+                ),
+                TextButton(
+                  onPressed: _askPage,
+                  child: Text(
+                    total != null && total > 0
+                        ? 'Página $_currentPage de $total'
+                        : 'Página $_currentPage',
                   ),
                 ),
-                SafeArea(
-                  top: false,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (progress != null) ...[
-                          LinearProgressIndicator(
-                            value: progress,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          const SizedBox(height: 8),
-                        ],
-                        Text(
-                          total != null && total > 0
-                              ? 'Página $_currentPage de $total'
-                              : 'Página $_currentPage',
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                      ],
-                    ),
-                  ),
+                _button(
+                  'Página inteira',
+                  Icons.crop_portrait,
+                  () => _fit(width: false),
                 ),
               ],
             ),
+          ],
+        ),
+      ),
     );
+
+    return Scaffold(
+      backgroundColor: colors.surfaceContainerHighest,
+      body: ReaderChrome(
+        visible: _bars,
+        top: AppBar(title: title),
+        bottom: bottom,
+        child: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: PdfViewer.file(
+                  _book.filePath,
+                  controller: _controller,
+                  initialPageNumber: _book.lastPage ?? 1,
+                  params: PdfViewerParams(
+                    margin: 12,
+                    backgroundColor: colors.surfaceContainerHighest,
+                    onPageChanged: _onPageChanged,
+                    onViewerReady: _onViewerReady,
+                    errorBannerBuilder: (_, __, ___, ____) => const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'Não foi possível abrir este PDF. Ele pode estar '
+                          'corrompido ou protegido por senha.',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                    onGeneralTap: _onTap,
+                  ),
+                ),
+              ),
+              if (total != null && total > 0)
+                LinearProgressIndicator(
+                  value: (_currentPage / total).clamp(0.0, 1.0),
+                  minHeight: 3,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _onTap(
+    BuildContext context,
+    PdfViewerController controller,
+    PdfViewerGeneralTapHandlerDetails details,
+  ) {
+    if (details.type != PdfViewerGeneralTapType.tap) return false;
+    _bars.value = !_bars.value;
+    return true;
   }
 }
 

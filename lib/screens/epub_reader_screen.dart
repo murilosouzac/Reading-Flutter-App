@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_epub_viewer/flutter_epub_viewer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/book.dart';
+import '../widgets/reader_chrome.dart';
 
 /// Temas de leitura do EPUB.
 enum ReaderTheme {
@@ -14,32 +16,32 @@ enum ReaderTheme {
   sepia;
 
   String get label => switch (this) {
-        ReaderTheme.claro => 'Claro',
-        ReaderTheme.escuro => 'Escuro',
-        ReaderTheme.sepia => 'Sépia',
-      };
+    ReaderTheme.claro => 'Claro',
+    ReaderTheme.escuro => 'Escuro',
+    ReaderTheme.sepia => 'Sépia',
+  };
 
   Color get background => switch (this) {
-        ReaderTheme.claro => const Color(0xFFFFFFFF),
-        ReaderTheme.escuro => const Color(0xFF121212),
-        ReaderTheme.sepia => const Color(0xFFF4ECD8),
-      };
+    ReaderTheme.claro => const Color(0xFFFFFFFF),
+    ReaderTheme.escuro => const Color(0xFF121212),
+    ReaderTheme.sepia => const Color(0xFFF4ECD8),
+  };
 
   Color get foreground => switch (this) {
-        ReaderTheme.claro => const Color(0xFF1A1A1A),
-        ReaderTheme.escuro => const Color(0xFFE8E2D5),
-        ReaderTheme.sepia => const Color(0xFF433422),
-      };
+    ReaderTheme.claro => const Color(0xFF1A1A1A),
+    ReaderTheme.escuro => const Color(0xFFE8E2D5),
+    ReaderTheme.sepia => const Color(0xFF433422),
+  };
 
   /// Tema correspondente no flutter_epub_viewer.
   EpubTheme get epubTheme => switch (this) {
-        ReaderTheme.claro => EpubTheme.light(),
-        ReaderTheme.escuro => EpubTheme.dark(),
-        ReaderTheme.sepia => EpubTheme.custom(
-            backgroundDecoration: BoxDecoration(color: background),
-            foregroundColor: foreground,
-          ),
-      };
+    ReaderTheme.claro => EpubTheme.light(),
+    ReaderTheme.escuro => EpubTheme.dark(),
+    ReaderTheme.sepia => EpubTheme.custom(
+      backgroundDecoration: BoxDecoration(color: background),
+      foregroundColor: foreground,
+    ),
+  };
 }
 
 /// Leitor de EPUB usando o flutter_epub_viewer (epub.js em WebView).
@@ -78,6 +80,12 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
   String? _pendingCfi;
   String? _lastSavedCfi;
 
+  final ValueNotifier<bool> _bars = ValueNotifier<bool>(true);
+  final ValueNotifier<double?> _progress = ValueNotifier<double?>(null);
+  late final AppLifecycleListener _lifecycle;
+  String? _locations;
+  Offset? _touchStart;
+  DateTime? _touchTime;
   double _fontSize = 18;
   ReaderTheme _theme = ReaderTheme.claro;
   bool _settingsLoaded = false;
@@ -91,6 +99,9 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     super.initState();
     _book = widget.book;
     _lastSavedCfi = _book.epubCfi;
+    _progress.value = _book.epubProgress;
+    // Salva também quando o app vai para segundo plano.
+    _lifecycle = AppLifecycleListener(onPause: _flushSave);
     _fileExists = File(_book.filePath).existsSync();
     unawaited(_loadSettings());
   }
@@ -98,7 +109,11 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
   @override
   void dispose() {
     _saveDebounce?.cancel();
-    _flushSave();
+    // Adiado: atualizar a biblioteca durante o dispose gera erro.
+    scheduleMicrotask(_flushSave);
+    _lifecycle.dispose();
+    _bars.dispose();
+    _progress.dispose();
     super.dispose();
   }
 
@@ -114,6 +129,12 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     } catch (_) {
       // Sem preferências salvas, usa os padrões (fonte 18, tema claro).
     }
+    try {
+      final cache = File('${_book.filePath}.locations');
+      if (await cache.exists()) _locations = await cache.readAsString();
+    } catch (_) {
+      // Sem cache: o viewer calcula de novo.
+    }
     if (!mounted) return;
     // O viewer só monta depois disso, para o displaySettings inicial já
     // sair com a fonte e o tema salvos.
@@ -128,10 +149,44 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
 
   void _onRelocated(EpubLocation location) {
     final cfi = location.startCfi;
-    if (cfi.isEmpty || cfi == _lastSavedCfi || cfi == _pendingCfi) return;
+    // progress fica 0 até as posições do livro serem calculadas.
+    if (location.progress > 0) {
+      _progress.value = location.progress;
+      _lastProgress = location.progress;
+    }
+    if (cfi.isEmpty || cfi == _lastSavedCfi) return;
     _pendingCfi = cfi;
     _saveDebounce?.cancel();
     _saveDebounce = Timer(const Duration(seconds: 1), _flushSave);
+  }
+
+  double? _lastProgress;
+
+  Future<void> _saveLocations(String locations) async {
+    try {
+      await File('${_book.filePath}.locations').writeAsString(locations);
+    } catch (_) {
+      // Cache opcional.
+    }
+  }
+
+  /// Toque curto e parado no centro mostra/esconde as barras.
+  void _onTouchUp(double x, double y) {
+    final start = _touchStart;
+    final time = _touchTime;
+    _touchStart = null;
+    if (start == null || time == null) return;
+    if ((Offset(x, y) - start).distance < 0.02 &&
+        DateTime.now().difference(time).inMilliseconds < 300 &&
+        x > 0.2 &&
+        x < 0.8) {
+      _bars.value = !_bars.value;
+    }
+  }
+
+  void _turn({required bool forward}) {
+    if (!_epubLoaded) return;
+    forward ? _controller.next() : _controller.prev();
   }
 
   void _flushSave() {
@@ -139,7 +194,11 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     if (cfi == null || cfi == _lastSavedCfi) return;
     _pendingCfi = null;
     _lastSavedCfi = cfi;
-    _book = _book.copyWith(epubCfi: cfi, lastOpenedAt: DateTime.now());
+    _book = _book.copyWith(
+      epubCfi: cfi,
+      epubProgress: _lastProgress,
+      lastOpenedAt: DateTime.now(),
+    );
     unawaited(widget.onBookUpdated(_book));
   }
 
@@ -312,33 +371,90 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     final background = _theme.background;
     final foreground = _theme.foreground;
 
-    return Scaffold(
-      key: _scaffoldKey,
-      backgroundColor: background,
-      appBar: AppBar(
-        backgroundColor: background,
-        foregroundColor: foreground,
-        elevation: 0,
-        title: Text(
-          _book.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+    final bottomBar = Material(
+      color: background,
+      elevation: 3,
+      child: SafeArea(
+        top: false,
+        child: IconTheme(
+          data: IconThemeData(color: foreground),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              IconButton(
+                tooltip: 'Página anterior',
+                color: foreground,
+                iconSize: 32,
+                icon: const Icon(Icons.chevron_left),
+                onPressed: () => _turn(forward: false),
+              ),
+              IconButton(
+                tooltip: 'Sumário',
+                color: foreground,
+                icon: const Icon(Icons.list),
+                onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+              ),
+              IconButton(
+                tooltip: 'Aparência',
+                color: foreground,
+                icon: const Icon(Icons.text_fields),
+                onPressed: _showAppearanceSheet,
+              ),
+              IconButton(
+                tooltip: 'Próxima página',
+                color: foreground,
+                iconSize: 32,
+                icon: const Icon(Icons.chevron_right),
+                onPressed: () => _turn(forward: true),
+              ),
+            ],
+          ),
         ),
-        actions: [
-          IconButton(
-            tooltip: 'Sumário',
-            icon: const Icon(Icons.list),
-            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
-          ),
-          IconButton(
-            tooltip: 'Aparência',
-            icon: const Icon(Icons.text_fields),
-            onPressed: _showAppearanceSheet,
-          ),
-        ],
       ),
-      drawer: _buildDrawer(),
-      body: _buildBody(background, foreground),
+    );
+
+    // Mantém os ícones da barra de status legíveis com as barras escondidas.
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: _theme == ReaderTheme.escuro
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
+      child: Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: background,
+        drawer: _buildDrawer(),
+        // O gesto de borda do drawer disputava com o deslizar de página.
+        drawerEnableOpenDragGesture: false,
+        body: ReaderChrome(
+          visible: _bars,
+          top: AppBar(
+            backgroundColor: background,
+            foregroundColor: foreground,
+            title: Text(
+              _book.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          bottom: bottomBar,
+          child: SafeArea(
+            child: Column(
+              children: [
+                Expanded(child: _buildBody(background, foreground)),
+                SizedBox(
+                  height: 20,
+                  child: ValueListenableBuilder<double?>(
+                    valueListenable: _progress,
+                    builder: (_, value, __) => Text(
+                      value == null ? '' : '${(value * 100).round()}%',
+                      style: TextStyle(color: foreground, fontSize: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -366,9 +482,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     }
 
     if (!_settingsLoaded) {
-      return Center(
-        child: CircularProgressIndicator(color: foreground),
-      );
+      return Center(child: CircularProgressIndicator(color: foreground));
     }
 
     final savedCfi = _book.epubCfi;
@@ -381,6 +495,7 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
         displaySettings: EpubDisplaySettings(
           flow: EpubFlow.paginated,
           snap: true,
+          spread: EpubSpread.none,
           fontSize: _fontSize.round(),
           theme: _theme.epubTheme,
         ),
@@ -395,6 +510,17 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
           setState(() => _chapters = chapters);
         },
         onRelocated: _onRelocated,
+        // Evita recalcular as posições (lê todos os capítulos) a cada abertura.
+        initialLocations: _locations,
+        onLocationsGenerated: (value) {
+          _locations = value;
+          unawaited(_saveLocations(value));
+        },
+        onTouchDown: (x, y) {
+          _touchStart = Offset(x, y);
+          _touchTime = DateTime.now();
+        },
+        onTouchUp: _onTouchUp,
         onLoadError: (error) {
           if (!mounted) return;
           setState(() => _loadError = error.message);
@@ -429,9 +555,7 @@ class _EpubMessage extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               title,
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
+              style: Theme.of(context).textTheme.titleLarge
                   ?.copyWith(color: foreground),
               textAlign: TextAlign.center,
             ),

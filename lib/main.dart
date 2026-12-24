@@ -16,9 +16,7 @@ class LeitorLivrosApp extends StatelessWidget {
     final lightScheme = ColorScheme.fromSeed(
       seedColor: seedColor,
       brightness: Brightness.light,
-    ).copyWith(
-      surface: const Color(0xFFFAF6EF),
-    );
+    ).copyWith(surface: const Color(0xFFFAF6EF));
     final darkScheme = ColorScheme.fromSeed(
       seedColor: seedColor,
       brightness: Brightness.dark,

@@ -4,9 +4,9 @@ enum BookFormat {
   epub;
 
   String get label => switch (this) {
-        BookFormat.pdf => 'PDF',
-        BookFormat.epub => 'EPUB',
-      };
+    BookFormat.pdf => 'PDF',
+    BookFormat.epub => 'EPUB',
+  };
 
   static BookFormat? fromExtension(String extension) {
     return switch (extension.toLowerCase().replaceFirst('.', '')) {
@@ -24,6 +24,9 @@ enum BookFormat {
   }
 }
 
+/// Ordenação da biblioteca.
+enum BookSort { recentes, titulo }
+
 /// Um livro importado para a biblioteca local.
 class Book {
   const Book({
@@ -37,6 +40,7 @@ class Book {
     this.lastPage,
     this.totalPages,
     this.epubCfi,
+    this.epubProgress,
     this.lastOpenedAt,
   });
 
@@ -69,6 +73,18 @@ class Book {
 
   final DateTime? lastOpenedAt;
 
+  /// Fração lida do EPUB (0 a 1). Campo novo e opcional no JSON.
+  final double? epubProgress;
+
+  static List<Book> sorted(List<Book> books, BookSort sort) {
+    DateTime recent(Book b) => b.lastOpenedAt ?? b.importedAt;
+    return List<Book>.of(books)..sort(
+      (a, b) => sort == BookSort.titulo
+          ? a.title.toLowerCase().compareTo(b.title.toLowerCase())
+          : recent(b).compareTo(recent(a)),
+    );
+  }
+
   bool get hasProgress {
     return switch (format) {
       BookFormat.pdf => (lastPage ?? 1) > 1,
@@ -78,7 +94,7 @@ class Book {
 
   /// Progresso entre 0 e 1, quando dá para calcular (PDF com total conhecido).
   double? get progress {
-    if (format != BookFormat.pdf) return null;
+    if (format == BookFormat.epub) return epubProgress?.clamp(0.0, 1.0);
     final page = lastPage;
     final total = totalPages;
     if (page == null || total == null || total <= 0) return null;
@@ -89,7 +105,12 @@ class Book {
   String? get progressLabel {
     return switch (format) {
       BookFormat.pdf => _pdfProgressLabel(),
-      BookFormat.epub => hasProgress ? 'Continuar leitura' : null,
+      BookFormat.epub =>
+        !hasProgress
+            ? null
+            : epubProgress == null
+            ? 'Continuar leitura'
+            : '${(progress! * 100).round()}% lido',
     };
   }
 
@@ -110,6 +131,7 @@ class Book {
     int? totalPages,
     String? epubCfi,
     DateTime? lastOpenedAt,
+    double? epubProgress,
   }) {
     return Book(
       id: id,
@@ -123,6 +145,7 @@ class Book {
       totalPages: totalPages ?? this.totalPages,
       epubCfi: epubCfi ?? this.epubCfi,
       lastOpenedAt: lastOpenedAt ?? this.lastOpenedAt,
+      epubProgress: epubProgress ?? this.epubProgress,
     );
   }
 
@@ -138,6 +161,7 @@ class Book {
       'lastPage': lastPage,
       'totalPages': totalPages,
       'epubCfi': epubCfi,
+      'epubProgress': epubProgress,
       'lastOpenedAt': lastOpenedAt?.toIso8601String(),
     };
   }
@@ -151,11 +175,12 @@ class Book {
       format: BookFormat.fromName(json['format'] as String?),
       importedAt:
           DateTime.tryParse(json['importedAt'] as String? ?? '') ??
-              DateTime.now(),
+          DateTime.now(),
       fileSizeBytes: (json['fileSizeBytes'] as num?)?.toInt() ?? 0,
       lastPage: (json['lastPage'] as num?)?.toInt(),
       totalPages: (json['totalPages'] as num?)?.toInt(),
       epubCfi: json['epubCfi'] as String?,
+      epubProgress: (json['epubProgress'] as num?)?.toDouble(),
       lastOpenedAt: DateTime.tryParse(json['lastOpenedAt'] as String? ?? ''),
     );
   }

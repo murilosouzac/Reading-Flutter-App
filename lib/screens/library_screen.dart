@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/book.dart';
 import '../services/library_service.dart';
@@ -23,6 +24,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   String _query = '';
   bool _loading = true;
   bool _importing = false;
+  BookSort _sort = BookSort.recentes;
 
   @override
   void initState() {
@@ -38,8 +40,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _load() async {
     final books = await _service.loadBooks();
+    final prefs = await SharedPreferences.getInstance();
+    final sort = prefs.getString('library_sort');
     if (!mounted) return;
     setState(() {
+      if (sort == BookSort.titulo.name) _sort = BookSort.titulo;
       _books = books;
       _loading = false;
     });
@@ -47,10 +52,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   List<Book> get _visibleBooks {
     final query = _query.trim().toLowerCase();
-    if (query.isEmpty) return _books;
-    return _books
+    final books = Book.sorted(_books, _sort);
+    if (query.isEmpty) return books;
+    return books
         .where((book) => book.title.toLowerCase().contains(query))
         .toList();
+  }
+
+  Future<void> _setSort(BookSort sort) async {
+    setState(() => _sort = sort);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('library_sort', sort.name);
   }
 
   Future<void> _import() async {
@@ -77,9 +89,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       messages.addAll(outcome.errors);
 
       if (messages.isNotEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(messages.join('\n'))),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(messages.join('\n'))));
       }
     } catch (_) {
       if (!mounted) return;
@@ -115,18 +126,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     final Widget reader = switch (opened.format) {
       BookFormat.pdf => PdfReaderScreen(
-          book: opened,
-          onBookUpdated: _onBookUpdated,
-        ),
+        book: opened,
+        onBookUpdated: _onBookUpdated,
+      ),
       BookFormat.epub => EpubReaderScreen(
-          book: opened,
-          onBookUpdated: _onBookUpdated,
-        ),
+        book: opened,
+        onBookUpdated: _onBookUpdated,
+      ),
     };
 
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(builder: (_) => reader),
-    );
+    await Navigator.of(context)
+        .push<void>(MaterialPageRoute<void>(builder: (_) => reader));
   }
 
   Future<void> _confirmDelete(Book book) async {
@@ -173,6 +183,24 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Minha biblioteca'),
+        actions: [
+          PopupMenuButton<BookSort>(
+            tooltip: 'Ordenar',
+            icon: const Icon(Icons.sort),
+            initialValue: _sort,
+            onSelected: _setSort,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: BookSort.recentes, child: Text('Recentes')),
+              PopupMenuItem(value: BookSort.titulo, child: Text('Título')),
+            ],
+          ),
+        ],
+        bottom: _importing
+            ? const PreferredSize(
+                preferredSize: Size.fromHeight(4),
+                child: LinearProgressIndicator(),
+              )
+            : null,
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _importing ? null : _import,
@@ -196,12 +224,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     _books.isEmpty
                         ? 'Seus PDF e EPUB, num lugar só.'
                         : _books.length == 1
-                            ? '1 livro na biblioteca'
-                            : '${_books.length} livros na biblioteca',
+                        ? '1 livro na biblioteca'
+                        : '${_books.length} livros na biblioteca',
                     style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          color:
-                              Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
                 if (_books.isNotEmpty)
@@ -230,22 +257,21 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   child: _books.isEmpty
                       ? _EmptyLibrary(onImport: _import)
                       : visibleBooks.isEmpty
-                          ? _NoSearchResults(query: _query)
-                          : ListView.separated(
-                              padding:
-                                  const EdgeInsets.fromLTRB(16, 8, 16, 96),
-                              itemCount: visibleBooks.length,
-                              separatorBuilder: (_, __) =>
-                                  const SizedBox(height: 12),
-                              itemBuilder: (context, index) {
-                                final book = visibleBooks[index];
-                                return _BookCard(
-                                  book: book,
-                                  onTap: () => _openBook(book),
-                                  onDelete: () => _confirmDelete(book),
-                                );
-                              },
-                            ),
+                      ? _NoSearchResults(query: _query)
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                          itemCount: visibleBooks.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 12),
+                          itemBuilder: (context, index) {
+                            final book = visibleBooks[index];
+                            return _BookCard(
+                              book: book,
+                              onTap: () => _openBook(book),
+                              onDelete: () => _confirmDelete(book),
+                            );
+                          },
+                        ),
                 ),
               ],
             ),
