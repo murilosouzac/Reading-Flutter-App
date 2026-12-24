@@ -80,11 +80,11 @@ class _EpubReaderScreenState extends State<EpubReaderScreen> {
     _lastSavedCfi = _book.epubCfi;
     _fileExists = File(_book.filePath).existsSync();
 
-    // EpubDocument.openData recebe FutureOr<Uint8List>; lemos os bytes do
-    // arquivo local. (A documentação do epub_view também cita openFile,
-    // mas openData é a assinatura confirmada e evita ambiguidade.)
+    // EpubDocument.openData recebe Uint8List; lemos os bytes do arquivo
+    // local de forma síncrona. (A documentação do epub_view também cita
+    // openFile, mas openData é a assinatura confirmada pelo analyze.)
     _controller = EpubController(
-      document: EpubDocument.openData(File(_book.filePath).readAsBytes()),
+      document: EpubDocument.openData(File(_book.filePath).readAsBytesSync()),
       epubCfi: _book.epubCfi,
     );
 
