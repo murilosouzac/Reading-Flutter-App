@@ -1,0 +1,49 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform
+        run: |
+          flutter create --platforms=android --project-name leitor_livros leitor_temp
+          cp -r leitor_temp/android .
+          rm -rf leitor_temp
+          sed -i 's/android:label="leitor_livros"/android:label="Leitor de Livros"/' android/app/src/main/AndroidManifest.xml || true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Publish APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk leitor-de-livros.apk
+          gh release view apk-latest >/dev/null 2>&1 || gh release create apk-latest --title "Leitor de Livros (APK)" --notes "APK gerado automaticamente pelo GitHub Actions a partir da branch main."
+          gh release upload apk-latest leitor-de-livros.apk --clobber
